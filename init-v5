@@ -1,0 +1,115 @@
+#!/bin/sh
+export PATH=/bin:/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+# Load uncompressed kernel modules in dependency order
+for mod in qcom_pas_tee.ko qcom_pil_info.ko qcom_pd_mapper.ko exfat.ko spi-geni-qcom.ko nt36532e_ts.ko hid-generic.ko hid-multitouch.ko hid-nanosic-wn8030.ko usbhid.ko; do
+    if [ -f "/lib/modules/$mod" ]; then
+        insmod "/lib/modules/$mod" 2>/dev/null || true
+    fi
+done
+
+# Re-trigger deferred probes (e.g. GPU zap-shader if it waited on qcom_pas_tee)
+echo 3d00000.gpu > /sys/bus/platform/drivers_probe 2>/dev/null || true
+echo ae00000.display-subsystem > /sys/bus/platform/drivers_probe 2>/dev/null || true
+echo ae01000.display-controller > /sys/bus/platform/drivers_probe 2>/dev/null || true
+
+# Ensure panel backlight is ON and unblanked
+sleep 2
+for bl in /sys/class/backlight/*; do
+    if [ -d "$bl" ]; then
+        echo 0 > "$bl/bl_power" 2>/dev/null || true
+        maxb=$(cat "$bl/max_brightness" 2>/dev/null || echo 2047)
+        echo $(( maxb * 65 / 100 )) > "$bl/brightness" 2>/dev/null || true
+    fi
+done
+echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || true
+echo "=== [SHENG INITRD V5] Modules & Firmware Loaded, Mounting SharedData... ===" > /dev/tty0 2>/dev/null || true
+
+# Wait up to 10s for UFS SharedData & winesp partitions
+SHARED_DEV=""
+ESP_DEV=""
+i=0
+while [ $i -lt 20 ]; do
+    for f in /sys/class/block/*/uevent; do
+        [ -e "$f" ] || continue
+        if [ -z "$SHARED_DEV" ] && grep -qx 'PARTNAME=SharedData' "$f" 2>/dev/null; then
+            d=$(sed -n 's/^DEVNAME=//p' "$f")
+            [ -n "$d" ] && [ -b "/dev/$d" ] && SHARED_DEV="/dev/$d"
+        fi
+        if [ -z "$ESP_DEV" ] && grep -qx 'PARTNAME=winesp' "$f" 2>/dev/null; then
+            d=$(sed -n 's/^DEVNAME=//p' "$f")
+            [ -n "$d" ] && [ -b "/dev/$d" ] && ESP_DEV="/dev/$d"
+        fi
+    done
+    [ -n "$SHARED_DEV" ] && [ -n "$ESP_DEV" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+
+# Save early initrd dmesg + DRM status persistently to winesp
+if [ -n "$ESP_DEV" ]; then
+    if mount -t vfat -o rw "$ESP_DEV" /mnt/esp 2>/dev/null; then
+        dmesg > /mnt/esp/linux_initrd_dmesg.txt 2>&1 || true
+        {
+            echo "SHARED_DEV=$SHARED_DEV ESP_DEV=$ESP_DEV"
+            cat /proc/modules
+            ls -la /dev/dri /dev/fb* /sys/class/drm /sys/class/backlight 2>&1
+            head -n 20 /sys/class/drm/*/status /sys/class/drm/*/enabled /sys/class/backlight/*/* 2>&1
+        } > /mnt/esp/linux_initrd_drm.txt 2>&1 || true
+        sync
+        umount /mnt/esp
+    fi
+fi
+
+# Mount SharedData (exFAT) and loop-mount linux_root.img (ext4)
+if [ -n "$SHARED_DEV" ] && mount -t exfat -o rw "$SHARED_DEV" /mnt/shared 2>/dev/null; then
+    echo "MOUNTED_SHAREDDATA_OK $(cat /proc/uptime)" > /mnt/shared/linux/boot_trace.txt 2>/dev/null || true
+    if [ -f /mnt/shared/linux/linux_root.img ] && mount -t ext4 -o loop,rw /mnt/shared/linux/linux_root.img /mnt/root 2>/dev/null; then
+        echo "MOUNTED_ROOTFS_OK $(cat /proc/uptime)" >> /mnt/shared/linux/boot_trace.txt 2>/dev/null || true
+        sync
+        mkdir -p /mnt/root/mnt/SharedData /mnt/root/dev
+        mount --move /mnt/shared /mnt/root/mnt/SharedData 2>/dev/null || true
+        echo "=== [SHENG INITRD V5] Switching Root to Ubuntu 24.04 SteamOS... ===" > /dev/tty0 2>/dev/null || true
+        mount --move /dev /mnt/root/dev 2>/dev/null || true
+        umount /proc /sys 2>/dev/null || true
+        exec switch_root /mnt/root /sbin/init
+    else
+        echo "FAILED_LOOP_MOUNT_ROOTFS" >> /mnt/shared/linux/boot_trace.txt 2>/dev/null || true
+        dmesg > /mnt/shared/linux/fail_dmesg.txt 2>&1 || true
+        sync
+    fi
+fi
+
+# Fallback: expose SHENGDIAG USB Mass Storage drive if switch_root did not happen
+if mount -t vfat -o loop,rw /diag_fat.img /mnt/diag 2>/dev/null; then
+    echo "FALLBACK_IN_INITRD SHARED_DEV=$SHARED_DEV ESP_DEV=$ESP_DEV" > /mnt/diag/fallback.txt
+    dmesg > /mnt/diag/dmesg.txt 2>&1 || true
+    ls -la /dev/sd* /sys/class/block /sys/class/drm /sys/class/backlight > /mnt/diag/devices.txt 2>&1 || true
+    cat /proc/cmdline /proc/mounts /proc/modules >> /mnt/diag/devices.txt 2>&1 || true
+    sync
+    umount /mnt/diag
+fi
+
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+cd /sys/kernel/config/usb_gadget
+mkdir g1 && cd g1
+echo 0x0951 > idVendor
+echo 0x1666 > idProduct
+mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/mass_storage.usb0
+echo "SHENGINITRD05" > strings/0x409/serialnumber
+echo "Xiaomi" > strings/0x409/manufacturer
+echo "ShengInitrdDiag" > strings/0x409/product
+echo "MassStorage" > configs/c.1/strings/0x409/configuration
+echo 1 > functions/mass_storage.usb0/lun.0/removable
+echo 1 > functions/mass_storage.usb0/lun.0/ro
+echo /diag_fat.img > functions/mass_storage.usb0/lun.0/file
+ln -s functions/mass_storage.usb0 configs/c.1/
+for u in /sys/class/udc/*; do
+    [ -e "$u" ] && echo "${u##*/}" > UDC && break
+done
+
+while :; do sleep 30; done

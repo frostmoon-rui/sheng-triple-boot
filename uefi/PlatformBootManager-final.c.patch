@@ -1,0 +1,94 @@
+--- before/PlatformBootManager-final.c
++++ after/PlatformBootManager-final.c
+@@ -1583,8 +1583,8 @@
+   DEBUG ((DEBUG_ERROR, "[WIN] 2. UFS=%u SCSI=%u BLK=%u FS=%u\n",
+           (UINT32)UfsCount, (UINT32)ScsiCount, (UINT32)BlkCount, (UINT32)FsCount));
+ 
+-  ShengRepairAllUfsGptHeaders ();
+-  ShengAutoMigrateLegacyToDualbootSlot ();
++  (VOID)ShengRepairAllUfsGptHeaders; /* Do not run GPT repair on this verified layout. */
++  (VOID)ShengAutoMigrateLegacyToDualbootSlot; /* Do not migrate this installed layout. */
+ 
+   /* Dynamic OS discovery across all mounted FAT32 volumes + NVRAM + UFS boot slots */
+   SHARKY_BOOT_CFG Cfg;
+@@ -1796,52 +1796,35 @@
+     }
+   }
+ 
+-  /* Ensure Windows entry precedes Custom/SteamOS before inserting HyperOS at 0 */
+-  for (UINT32 i = 0U; i < ItemCount; i++) {
+-    if (Items[i].Action == SharkyActionEfi &&
+-        (SharkyStrCaseContains (Items[i].EfiPathAscii, "bootmgfw.efi") || SharkyStrCaseContains (Items[i].Label, "Windows"))) {
+-      if (i > 0U) {
+-        SHARKY_MENU_ITEM Tmp = Items[i];
+-        for (UINT32 j = i; j > 0U; j--) {
+-          Items[j] = Items[j - 1U];
+-        }
+-        Items[0] = Tmp;
+-      }
+-      break;
+-    }
+-  }
+-
+-  /* Insert dynamically-detected Android/HyperOS slot entry at index 0 (1. HyperOS -> 2. Windows -> 3. SteamOS) */
+-  if (HasAndroid && ItemCount < SHARKY_MENU_MAX_ITEMS) {
+-    for (UINT32 k = ItemCount; k > 0U; k--) {
+-      Items[k] = Items[k - 1U];
+-    }
++  /* Fixed daily menu: keep all three systems on the working A-slot UEFI. */
++  SHARKY_MENU_ITEM WindowsItem, LinuxItem;
++  BOOLEAN FoundWindows = FALSE, FoundLinux = FALSE;
++  for (UINT32 I = 0; I < ItemCount; I++) {
++    if (Items[I].Action != SharkyActionEfi) { continue; }
++    if (!FoundWindows && SharkyStrCaseContains (Items[I].EfiPathAscii, "bootmgfw.efi")) {
++      WindowsItem = Items[I]; FoundWindows = TRUE;
++    }
++    if (!FoundLinux && SharkyStrCaseEq (Items[I].EfiPathAscii, "\\EFI\\steamos\\grubaa64.efi")) {
++      LinuxItem = Items[I]; FoundLinux = TRUE;
++    }
++  }
++  ZeroMem (Items, sizeof (Items));
++  ItemCount = 1;
++  Items[0].Action = SharkyActionHyperOs;
++  SharkyCopyLabel (Items[0].Label, sizeof (Items[0].Label), "HyperOS");
++  if (FoundWindows) {
++    Items[ItemCount] = WindowsItem;
++    SharkyCopyLabel (Items[ItemCount].Label, sizeof (Items[ItemCount].Label), "Windows 11");
+     ItemCount++;
+-    SHARKY_MENU_ITEM *It = &Items[0];
+-    ZeroMem (It, sizeof (*It));
+-    It->Action = SharkyActionHyperOs;
+-    if (Cfg.AndroidLabel[0] != '\0') {
+-      SharkyCopyLabel (It->Label, sizeof (It->Label), Cfg.AndroidLabel);
+-    } else if (!SharkyFormatAndroidOsVersion (AndroidOsVer, It->Label, sizeof (It->Label))) {
+-      SharkyCopyLabel (It->Label, sizeof (It->Label), "HyperOS");
+-    }
+-  }
+-
+-  /* Built-in SteamOS (native ABL boot_b) entry at index 2 */
+-  if (ItemCount < SHARKY_MENU_MAX_ITEMS) {
+-    SHARKY_MENU_ITEM *It = &Items[ItemCount++];
+-    ZeroMem (It, sizeof (*It));
+-    It->Action = SharkyActionSteamOs;
+-    SharkyCopyLabel (It->Label, sizeof (It->Label), "SteamOS");
+-  }
+-
+-  /* Always provide safe Fastboot entry (misc BCB "bootonce-bootloader") */
+-  if (ItemCount < SHARKY_MENU_MAX_ITEMS) {
+-    SHARKY_MENU_ITEM *It = &Items[ItemCount++];
+-    ZeroMem (It, sizeof (*It));
+-    It->Action = SharkyActionFastboot;
+-    SharkyCopyLabel (It->Label, sizeof (It->Label), (Cfg.FastbootLabel[0] != '\0') ? Cfg.FastbootLabel : "Fastboot");
+-  }
++  }
++  if (FoundLinux) {
++    Items[ItemCount] = LinuxItem;
++    SharkyCopyLabel (Items[ItemCount].Label, sizeof (Items[ItemCount].Label), "SteamOS");
++    ItemCount++;
++  }
++  Items[ItemCount].Action = SharkyActionFastboot;
++  SharkyCopyLabel (Items[ItemCount].Label, sizeof (Items[ItemCount].Label), "Fastboot");
++  ItemCount++;
+ 
+   /* Resolve optional default= selection from \sharky-boot.cfg */
+   UINT32 DefaultIdx = 0U;

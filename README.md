@@ -16,4 +16,4 @@ This source archive documents the 12 GB / 256 GB SM8550 tablet on HyperOS OS3.0.
 
 [Controls and splash](desktop/) include the touchscreen panel, peripheral handling and startup animation. The original environment used Turnip on Adreno 740, Weston and XWayland. The panel expects local helpers such as sheng-screen-off. Camera, microphone, game input and remote streaming quality still require device testing. [Android switch app](winreboot-app/) includes source and resources only. Review privileged operations before building with your own signing key.
 
-No flashable images, account files, proprietary firmware, private backups or signing keys are included. Keep independent recovery media. Maintained by CacheTide.
+No flashable images, account files, proprietary firmware, private backups or signing keys are included. Keep independent recovery media.
